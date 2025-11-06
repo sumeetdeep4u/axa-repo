@@ -1,0 +1,122 @@
+<?php 
+/**
+ * @file
+ * Esta libreria contiene las funciones que se implementan en el Batch API. Se usan para cargar contenido de archivos y
+ * mantener al usuario al tanto del estatus mientras se realiza el proceso.
+ */
+
+/**
+ * Cargamos las librerias para procesar archivos de excel
+ */
+require_once 'PHPExcel/PHPExcel/IOFactory.php';
+
+
+/*
+* Funciones para el batch
+* Para procesamiento en batch se debe hacer lo siguiente:
+* 1. Una llamada a la funcion "batch_set" desde el final de la funcion submit de la forma que origina el proceso,
+* 2. La funcion batch_set recibe como parametros un arreglo con la definición del batch, en este
+* caso creamos una funcion que regresa el arreglo de definición. "excel_batch"
+* La función "excel_batch" es la que itera sobre las filas del excel y es la principal fuente del proceso,
+* 3. Creamos una función simple que actúa sobre un solo registro producido en el paso 2,
+* 4. Creamos una función para realizar procesos finales.
+*/
+
+/**
+ * Definición y procesamiento principal del batch para carga de archivos excel
+ * Aqui se realizan las iteraciones del proceso
+ * Este es el paso 2
+ * @param $config Son las variables de configuracion que utilizaremos para el procesamiento del batch.
+ * $config['uri_archivo'] Es el URI proporcionado por el Field API que apunta al archivo a procesar
+ * $config['excel_reader_filter'] Es el nombre de la clase que va a filtrar el archivo excel (Ver Docs de PHPExcel)
+ * $config['mapa_columnas_excel'] Es un arreglo "nombre_columna" => LETRA_COLUMNA, pej: array("apellido paterno" => "D")  
+ * $config['funcion_procesa'] Es el nombre de la función que recibirá el arreglo de datos de cara renglón del archivo 
+ * $config['funcion_finaliza'] Es el nombre de la función que procesa los resultados del proceso y se encarga de generar los avisos del resultado 
+ */
+function excel_batch($config) {
+  $ops = array();
+  
+  //Obtenemos el path al arhcivo mediante el uri proprocionado en la config
+  $path_archivo = drupal_realpath($config['uri_archivo']);
+  
+  //Obtenemos el nombre de la clase filtro del reader del excel
+  $excel_reader_filter = isset($config['excel_reader_filter']) ? $config['excel_reader_filter'] : 'ExcelReadFilter' ;  
+  
+  //Mapa de nombre de la columna y letra en la que se encuentra en el excel
+  $mapa_columnas_excel = $config['mapa_columnas_excel'];
+
+  //Nombre de la función que debe ejecutarse para analizar, guardar o actualizar cada registro del archivo excel
+  $funcion_procesa = $config['funcion_procesa'];
+  
+  //Nombre de la función que debe ejecutarse al finalizar el proceso
+  $funcion_finaliza = $config['funcion_finaliza'];
+  
+  if (!file_exists($path_archivo)) {
+    $res = "No esta el archivo!!!";
+  }
+  
+  //Abrimos el archivo y procesamos conforme a la definicion del filtro deseado
+  $objReader = PHPExcel_IOFactory::createReader('Excel2007');
+  $objReader->setReadFilter( new $excel_reader_filter($mapa_columnas_excel) );
+  $objPHPExcel = $objReader->load($path_archivo);
+  
+  //Leemos solo la primera hoja del libro, Si se requiere leer otra hoja hay que modificar esto.
+  $ws = $objPHPExcel->getSheet(0);
+  
+  //Leemos cada fila de la hoja excel
+  foreach($ws->getRowIterator( ) as $row)  {
+
+    $ri = $row->getRowIndex();
+    $datos = array();
+    $datos['empresa_id'] = $config['empresa_id'];
+    
+    //Obtenemos los valores de las columnas que nos interesan, para esto usamos el mapa de columnas de la config
+    foreach($mapa_columnas_excel as $nombre => $columna) {
+      
+         $datos[$nombre] = $ws->getCell($columna.$ri)->getValue();
+    }
+    
+    //Por cada registro leido ejecutamos la funcion que procesa el registro, el primer parametro es 
+    $ops[] = array($funcion_procesa, array($ri,$datos));
+  }
+
+  $batch = array(
+  	'operations' => $ops,
+    'finished' => $funcion_finaliza,
+    'title' => t('Procesando registros'),
+    'init_message' => t('Iniciando proceso de registros.'),
+    'progress_message' => t('Procesando @current de @total | Tiempo estimado: @estimate | Tiempo transcurrido: @elapsed'),
+    'error_message' => t('Se ha producido un error.'),
+  );
+  return $batch;
+}
+
+/**
+ * Clase para filtrar exceles
+ *
+ * @author edgar
+ *
+ */
+class ExcelReadFilter implements PHPExcel_Reader_IReadFilter
+{
+  var $columnas = array();
+  public function ExcelReadFilter($columnas=array()) 
+  {
+    $nombre_columnas = array();
+    foreach($columnas as $nombre => $columna) $nombre_columnas[] = $columna; 
+    $this->columnas = $nombre_columnas;
+  }
+  
+  public function readCell($column, $row, $worksheetName = '') {
+    // Si es la fila de los headers continuamos con las demas filas.
+    if ($row == 1) {
+      return false;
+    }
+    
+    //Solo procesamos en el rango de columnas dado, las demas no se pelan.
+    if (in_array($column,$this->columnas)) {
+      return true;
+    }
+    return false;
+  }
+}
